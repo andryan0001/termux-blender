@@ -1,0 +1,53 @@
+name: Check Upstream Blender Releases
+
+on:
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+    inputs:
+      force_build:
+        description: "Trigger build even if release tag already exists"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  detect:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+      should_build: ${{ steps.check.outputs.should_build }}
+    steps:
+      - name: Checkout termux-blender
+        uses: actions/checkout@v4
+
+      - name: Query latest stable Blender v5.x tag
+        id: check
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          LATEST="$(git ls-remote --tags --refs https://projects.blender.org/blender/blender.git 'refs/tags/v5.*' | python3 scripts/pick-latest-tag.py)"
+          echo "Latest upstream Blender v5.x: $LATEST"
+          echo "version=$LATEST" >> "$GITHUB_OUTPUT"
+          if [ "${{ inputs.force_build }}" = "true" ]; then
+            echo "should_build=true" >> "$GITHUB_OUTPUT"
+          elif gh release view "blender-v${LATEST}" >/dev/null 2>&1; then
+            echo "Release blender-v${LATEST} already exists; skipping."
+            echo "should_build=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "New upstream release detected: blender-v${LATEST}"
+            echo "should_build=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  build:
+    needs: [detect]
+    if: ${{ needs.detect.outputs.should_build == 'true' }}
+    uses: ./.github/workflows/build.yml
+    with:
+      blender_version: ${{ needs.detect.outputs.version }}
+      build_mesa: false
+      publish_release: true
+    permissions:
+      contents: write

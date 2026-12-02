@@ -1,0 +1,246 @@
+name: Build Slim Blender (Termux ARM64)
+
+on:
+  workflow_dispatch:
+    inputs:
+      blender_version:
+        description: "Upstream Blender tag version (e.g. 5.3.0)"
+        type: string
+        default: "5.3.0"
+      build_mesa:
+        description: "Also build -O3 ARMv8.0-A Mesa (llvmpipe) .deb"
+        type: boolean
+        default: false
+      tur_ref:
+        description: "Pinned termux-user-repository/tur commit or ref"
+        type: string
+        default: "87f31dc2f445afdb93f3f5d7344697b6c2e3ddb0"
+      publish_release:
+        description: "Publish built .deb and SHA256SUMS to GitHub Releases"
+        type: boolean
+        default: true
+  workflow_call:
+    inputs:
+      blender_version:
+        type: string
+        default: "5.3.0"
+      build_mesa:
+        type: boolean
+        default: false
+      tur_ref:
+        type: string
+        default: "87f31dc2f445afdb93f3f5d7344697b6c2e3ddb0"
+      publish_release:
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-${{ inputs.blender_version }}-${{ inputs.build_mesa }}
+  cancel-in-progress: false
+
+jobs:
+  build-blender:
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 300
+    env:
+      ARCH: aarch64
+      BLENDER_VERSION: ${{ inputs.blender_version }}
+      TUR_REF: ${{ inputs.tur_ref }}
+    steps:
+      - name: Checkout termux-blender
+        uses: actions/checkout@v4
+
+      - name: Clone pinned TUR harness and setup Termux environment
+        run: |
+          mkdir -p tur
+          git -C tur init
+          git -C tur remote add origin https://github.com/termux-user-repository/tur.git
+          git -C tur fetch --depth 1 origin "$TUR_REF"
+          git -C tur checkout FETCH_HEAD
+          ./tur/setup-environment.sh
+
+      - name: Load Termux Docker image and free disk space
+        working-directory: tur
+        run: |
+          ./common-files/build-termux-docker.sh true
+          ./scripts/free-space.sh
+          df -h
+
+      - name: Stage blender5-fast recipe
+        run: |
+          rm -rf tur/tur-on-device/blender5-fast
+          cp -r packages/blender5-fast tur/tur-on-device/blender5-fast
+          sed -i "s|^TERMUX_PKG_VERSION=.*|TERMUX_PKG_VERSION=\"${BLENDER_VERSION}\"|" tur/tur-on-device/blender5-fast/build.sh
+          head -n 12 tur/tur-on-device/blender5-fast/build.sh
+
+      - name: Build blender5-fast .deb in Termux Docker
+        working-directory: tur
+        run: |
+          ./common-files/build-termux-docker.sh login ./scripts/setup-termux.sh
+          sudo chown -R 1000:1000 "$(pwd)"
+          ./common-files/build-termux-docker.sh login ./build-package.sh -I blender5-fast
+
+      - name: Collect .deb and verify ARMv8.0-A ISA compliance
+        id: verify
+        run: |
+          sudo chown -R "$(id -u):$(id -u)" tur
+          mkdir -p release-out extracted
+          DEB="$(find tur/output tur/tur/output -maxdepth 2 -name 'blender5-fast_*.deb' -type f 2>/dev/null | head -n 1)"
+          if [ -z "$DEB" ]; then
+            echo "::error::Built blender5-fast .deb not found!"
+            ls -la tur/output || true
+            exit 1
+          fi
+          cp "$DEB" release-out/
+          DEB_BASENAME="$(basename "$DEB")"
+          echo "deb_name=$DEB_BASENAME" >> "$GITHUB_OUTPUT"
+
+          dpkg-deb -x "release-out/$DEB_BASENAME" extracted/
+          BV="${BLENDER_VERSION%.*}"
+          echo "bv=$BV" >> "$GITHUB_OUTPUT"
+          BIN="extracted/data/data/com.termux/files/usr/bin/blender-${BV}"
+          if [ ! -f "$BIN" ]; then
+            echo "::error::Expected slotted binary not found: $BIN"
+            find extracted/data/data/com.termux/files/usr/bin -maxdepth 1 -ls || true
+            exit 1
+          fi
+          ls -lh "$BIN" "release-out/$DEB_BASENAME"
+          python3 scripts/verify-armv80.py "$BIN"
+
+      - name: Smoke test blender5-fast inside Termux Docker
+        env:
+          DEB_NAME: ${{ steps.verify.outputs.deb_name }}
+          BV: ${{ steps.verify.outputs.bv }}
+        run: |
+          cp "release-out/${DEB_NAME}" "tur/${DEB_NAME}"
+          MAJ="${BLENDER_VERSION%%.*}"
+          MIN="${BV#*.}"
+          cd tur
+          ./common-files/build-termux-docker.sh login bash -lc "
+            set -euo pipefail
+            dpkg -i /data/data/com.termux/files/home/termux-packages/${DEB_NAME} || apt-get install -f -y
+            blender-${BV} --version | tee /tmp/ver.txt
+            grep -q 'Blender ${BLENDER_VERSION}' /tmp/ver.txt
+            if grep -q 'ArchWarn' /tmp/ver.txt; then
+              echo 'Unexpected USD ArchWarn in slim build!' >&2
+              exit 1
+            fi
+            blender-${BV} -b --factory-startup --python-expr \"import bpy; v=bpy.app.version; assert v[:2]==(${MAJ},${MIN}), v; print('SMOKE_OK', bpy.app.version_string, list(bpy.context.scene.objects.keys()))\"
+          "
+          rm -f "${DEB_NAME}"
+
+      - name: Generate SHA256SUMS and upload artifact
+        run: |
+          (cd release-out && sha256sum blender5-fast_*.deb > SHA256SUMS.txt)
+          cat release-out/SHA256SUMS.txt
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: blender5-fast-${{ inputs.blender_version }}-aarch64
+          path: release-out/
+          retention-days: 30
+
+      - name: Publish GitHub Release
+        if: ${{ inputs.publish_release }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DEB_NAME: ${{ steps.verify.outputs.deb_name }}
+          BV: ${{ steps.verify.outputs.bv }}
+        run: |
+          TAG="blender-v${BLENDER_VERSION}"
+          cat > release-notes.md << EOF
+          ## Slim Blender ${BLENDER_VERSION} for Termux (ARMv8.0-A \`-O3\`)
+
+          - **Target ISA:** Pure ARMv8.0-A (\`-O3 -march=armv8-a -mtune=cortex-a73\`) — verified 0 LSE/CAS/RDMA/DOTPROD/FP16-arith instructions via \`scripts/verify-armv80.py\`.
+          - **Package:** \`blender5-fast\` (installs \`blender-${BV}\`, coexists safely alongside TUR \`blender5\` without \`pkg upgrade\` overwriting it).
+          - **Trimmed subsystems:** USD, Hydra, Alembic, OpenVDB, NanoVDB, OpenXR, Fluid, OceanSim, Freestyle, Cycles OSL.
+          - **Retained:** Cycles CPU (Embree + OIDN + OpenPGL), EEVEE, Workbench, OpenColorIO, OpenImageIO, OpenEXR, OpenSubdiv, Python, glTF/Draco, FBX, FFmpeg, Geometry Nodes, Rigify, Sculpting, VSE.
+
+          ### Install on Termux
+          \`\`\`bash
+          curl -fsSL https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/master/scripts/install.sh | bash -s -- --version ${BLENDER_VERSION}
+          \`\`\`
+          EOF
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "release-out/${DEB_NAME}" "release-out/SHA256SUMS.txt" --clobber
+            gh release edit "$TAG" --notes-file release-notes.md
+          else
+            gh release create "$TAG" "release-out/${DEB_NAME}" "release-out/SHA256SUMS.txt" \
+              --title "Blender ${BLENDER_VERSION} (Termux ARMv8.0-A -O3)" \
+              --notes-file release-notes.md
+          fi
+
+  build-mesa:
+    if: ${{ inputs.build_mesa }}
+    needs: [build-blender]
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 180
+    env:
+      ARCH: aarch64
+      BLENDER_VERSION: ${{ inputs.blender_version }}
+      TUR_REF: ${{ inputs.tur_ref }}
+    steps:
+      - name: Checkout termux-blender
+        uses: actions/checkout@v4
+
+      - name: Clone pinned TUR harness and apply -O3 Mesa override
+        run: |
+          mkdir -p tur
+          git -C tur init
+          git -C tur remote add origin https://github.com/termux-user-repository/tur.git
+          git -C tur fetch --depth 1 origin "$TUR_REF"
+          git -C tur checkout FETCH_HEAD
+          ./tur/setup-environment.sh
+          bash packages/mesa-fast/apply-mesa-o3.sh tur/packages/mesa/build.sh
+          bash -n tur/packages/mesa/build.sh
+
+      - name: Load Termux Docker image and free disk space
+        working-directory: tur
+        run: |
+          ./common-files/build-termux-docker.sh true
+          ./scripts/free-space.sh
+
+      - name: Build -O3 Mesa .deb in Termux Docker
+        working-directory: tur
+        run: |
+          ./common-files/build-termux-docker.sh login ./scripts/setup-termux.sh
+          sudo chown -R 1000:1000 "$(pwd)"
+          ./common-files/build-termux-docker.sh login ./build-package.sh -I mesa
+
+      - name: Verify ARMv8.0-A ISA compliance on Mesa libraries
+        run: |
+          sudo chown -R "$(id -u):$(id -u)" tur
+          mkdir -p mesa-out mesa-extracted
+          find tur/output -maxdepth 2 \( -name 'mesa_*.deb' -o -name 'mesa-vulkan-icd-swrast_*.deb' \) -type f -exec cp {} mesa-out/ \;
+          ls -lh mesa-out/
+          for d in mesa-out/*.deb; do
+            dpkg-deb -x "$d" mesa-extracted/
+          done
+          LIBS=$(find mesa-extracted/data/data/com.termux/files/usr/lib \( -name 'libgallium-*.so' -o -name 'libvulkan_lvp.so' \) -type f)
+          if [ -z "$LIBS" ]; then
+            echo "::error::Expected Mesa llvmpipe/lavapipe libraries not found!"
+            exit 1
+          fi
+          python3 scripts/verify-armv80.py $LIBS
+          (cd mesa-out && sha256sum *.deb > SHA256SUMS-mesa.txt)
+          cat mesa-out/SHA256SUMS-mesa.txt
+
+      - name: Upload Mesa artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: mesa-o3-aarch64
+          path: mesa-out/
+          retention-days: 30
+
+      - name: Attach Mesa .debs to GitHub Release
+        if: ${{ inputs.publish_release }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="blender-v${BLENDER_VERSION}"
+          gh release upload "$TAG" mesa-out/*.deb mesa-out/SHA256SUMS-mesa.txt --clobber
