@@ -258,3 +258,5 @@ jobs:
         run: |
           TAG="blender-v${BLENDER_VERSION}"
           gh release upload "$TAG" mesa-out/*.deb mesa-out/SHA256SUMS-mesa.txt --clobber
+
+# GitHub Actions ARM64 workflow

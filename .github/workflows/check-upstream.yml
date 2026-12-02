@@ -51,3 +51,5 @@ jobs:
       publish_release: true
     permissions:
       contents: write
+
+# Weekly upstream Blender tag checker
