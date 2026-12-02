@@ -85,19 +85,26 @@ fi
 echo "[install] Verifying SHA256SUMS.txt ..."
 (cd "$SRC_DIR" && sha256sum -c SHA256SUMS.txt)
 
-if [ "$WITH_MESA" -eq 1 ] && [ -f "$SRC_DIR/SHA256SUMS-mesa.txt" ]; then
-    echo "[install] Verifying SHA256SUMS-mesa.txt ..."
-    (cd "$SRC_DIR" && sha256sum -c SHA256SUMS-mesa.txt)
-fi
-
 shopt -s nullglob
 DEBS=("$SRC_DIR"/blender5-fast_*.deb)
-if [ "$WITH_MESA" -eq 1 ]; then
-    DEBS+=("$SRC_DIR"/mesa*.deb)
-fi
 if [ "${#DEBS[@]}" -eq 0 ]; then
-    echo "ERROR: No .deb files found in $SRC_DIR" >&2
+    echo "ERROR: No blender5-fast_*.deb files found in $SRC_DIR" >&2
     exit 1
+fi
+
+if [ "$WITH_MESA" -eq 1 ]; then
+    MESA_DEBS=("$SRC_DIR"/mesa*.deb)
+    if [ "${#MESA_DEBS[@]}" -eq 0 ]; then
+        echo "ERROR: --mesa requested, but no mesa*.deb assets were found in $SRC_DIR" >&2
+        exit 1
+    fi
+    if [ ! -f "$SRC_DIR/SHA256SUMS-mesa.txt" ]; then
+        echo "ERROR: Missing SHA256SUMS-mesa.txt in $SRC_DIR — refusing unverified Mesa install." >&2
+        exit 1
+    fi
+    echo "[install] Verifying SHA256SUMS-mesa.txt ..."
+    (cd "$SRC_DIR" && sha256sum -c SHA256SUMS-mesa.txt)
+    DEBS+=("${MESA_DEBS[@]}")
 fi
 
 if [ "$DRY_RUN" -eq 1 ]; then

@@ -29,7 +29,7 @@ class TestMesaOverride(unittest.TestCase):
             r1 = subprocess.run(["bash", str(SCRIPT), str(target)], capture_output=True, text=True)
             self.assertEqual(r1.returncode, 0, r1.stderr)
             once = target.read_text()
-            self.assertIn("-O3 -march=armv8-a -mtune=cortex-a73", once)
+            self.assertIn("-O3 -march=armv8-a -mtune=cortex-a73 -mno-outline-atomics", once)
             self.assertIn("-Doptimization=3", once)
             self.assertEqual(once.count("BEGIN MESA_FAST_O3"), 1)
 

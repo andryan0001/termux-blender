@@ -47,38 +47,73 @@ class TestVerifyArmv80(unittest.TestCase):
     def test_allows_armv80_and_fcvt_h_to_s(self):
         mod = self._import_mod()
         insns = struct.pack(
-            "<IIII",
+            "<IIIIIIII",
             0xD503201F,  # nop
             0x1EE24000,  # fcvt s0, h0 (mandatory ARMv8.0)
-            0x1E634000,  # fcvt h0, s0 (mandatory ARMv8.0)
-            0x1E22C000,  # fcvt d0, s0 (mandatory ARMv8.0)
+            0x1E23C000,  # fcvt h0, s0 (mandatory ARMv8.0)
+            0x1EE2C000,  # fcvt d0, h0 (mandatory ARMv8.0)
+            0x1E63C000,  # fcvt h0, d0 (mandatory ARMv8.0)
+            0x4E628420,  # add v0.8h, v1.8h, v2.8h (ARMv8.0 NEON)
+            0x4E629C20,  # mul v0.8h, v1.8h, v2.8h (ARMv8.0 NEON)
+            0x4E626420,  # smax v0.8h, v1.8h, v2.8h (ARMv8.0 NEON)
         )
-        counts = mod.classify_instructions(insns)
-        self.assertEqual(sum(counts.values()), 0, counts)
+        for use_np in (True, False):
+            orig_np = mod.np
+            try:
+                if not use_np:
+                    mod.np = None
+                counts = mod.classify_instructions(insns)
+                self.assertEqual(sum(counts.values()), 0, f"use_np={use_np} counts={counts}")
+            finally:
+                mod.np = orig_np
 
-    def test_catches_lse_cas_casp_rcpc_rdma_dotprod_fp16(self):
+    def test_catches_lse_cas_casp_rcpc_rdma_dotprod_fp16_both_backends(self):
         mod = self._import_mod()
-        insns = struct.pack(
-            "<IIIIIIIIII",
-            0xF8290108,  # ldadd x9, x8, [x8]
-            0xC8E8FE6A,  # casal x8, x10, [x19]
-            0x48207C82,  # casp x0, x1, x2, x3, [x4]
-            0xF8BFC020,  # ldapr x0, [x1]
-            0x2E428420,  # sqrdmlah v0.4h, v1.4h, v2.4h
-            0x6E828C20,  # sqrdmlsh v0.4s, v1.4s, v2.4s
-            0x4E829420,  # sdot v0.4s, v1.16b, v2.16b
-            0x4FA2E020,  # sdot v0.4s, v1.16b, v2.4b[1]
-            0x1EE22820,  # fadd h0, h1, h2 (ARMv8.2 FP16 scalar arith)
-            0x4E421420,  # fadd v0.8h, v1.8h, v2.8h (ARMv8.2 FP16 vec arith)
-        )
-        counts = mod.classify_instructions(insns)
-        self.assertEqual(counts["lse_atomic"], 1)
-        self.assertEqual(counts["lse_cas"], 1)
-        self.assertEqual(counts["lse_casp"], 1)
-        self.assertEqual(counts["rcpc_ldapr"], 1)
-        self.assertEqual(counts["rdma"], 2)
-        self.assertEqual(counts["dotprod"], 2)
-        self.assertEqual(counts["fp16_arith"], 2)
+        cases = [
+            (0xF8290108, "lse_atomic"),  # ldadd x9, x8, [x8]
+            (0xC8E8FE6A, "lse_cas"),     # casal x8, x10, [x19]
+            (0x48207C82, "lse_casp"),    # casp x0, x1, x2, x3, [x4]
+            (0xF8BFC020, "rcpc_ldapr"),  # ldapr x0, [x1]
+            (0x2E428420, "rdma"),        # sqrdmlah v0.4h, v1.4h, v2.4h
+            (0x6E828C20, "rdma"),        # sqrdmlsh v0.4s, v1.4s, v2.4s
+            (0x7E428420, "rdma"),        # sqrdmlah h0, h1, h2 (scalar)
+            (0x7F52D020, "rdma"),        # sqrdmlah h0, h1, v2.h[1] (scalar elem)
+            (0x4E829420, "dotprod"),     # sdot v0.4s, v1.16b, v2.16b
+            (0x4FA2E020, "dotprod"),     # sdot v0.4s, v1.16b, v2.4b[1]
+            (0x1EE22820, "fp16_arith"),  # fadd h0, h1, h2
+            (0x1EE23820, "fp16_arith"),  # fsub h0, h1, h2
+            (0x1FC20C20, "fp16_arith"),  # fmadd h0, h1, h2, h3
+            (0x1EE12000, "fp16_arith"),  # fcmp h0, h1
+            (0x1EE10400, "fp16_arith"),  # fccmp h0, h1, #0, eq
+            (0x1EE20C20, "fp16_arith"),  # fcsel h0, h1, h2, eq
+            (0x1EE14020, "fp16_arith"),  # fneg h0, h1
+            (0x1EF80000, "fp16_arith"),  # fcvtzs w0, h0
+            (0x1EE20000, "fp16_arith"),  # scvtf h0, w0
+            (0x0E421420, "fp16_arith"),  # fadd v0.4h, v1.4h, v2.4h
+            (0x0EC21420, "fp16_arith"),  # fsub v0.4h, v1.4h, v2.4h
+            (0x6E421C20, "fp16_arith"),  # fmul v0.8h, v1.8h, v2.8h
+            (0x2E423C20, "fp16_arith"),  # fdiv v0.4h, v1.4h, v2.4h
+            (0x2EC22420, "fp16_arith"),  # fcmgt v0.4h, v1.4h, v2.4h
+            (0x0F121020, "fp16_arith"),  # fmla v0.4h, v1.4h, v2.h[1]
+            (0x4F029020, "fp16_arith"),  # fmul v0.8h, v1.8h, v2.h[0]
+        ]
+        orig_np = mod.np
+        try:
+            for insn, expected_cat in cases:
+                raw = struct.pack("<I", insn)
+                mod.np = orig_np
+                c_np = mod.classify_instructions(raw)
+                mod.np = None
+                c_py = mod.classify_instructions(raw)
+                self.assertEqual(c_np, c_py, f"numpy vs stdlib mismatch for 0x{insn:08x}")
+                self.assertEqual(
+                    c_np[expected_cat], 1, f"0x{insn:08x} expected {expected_cat}=1, got {c_np}"
+                )
+                self.assertEqual(
+                    sum(c_np.values()), 1, f"0x{insn:08x} double-counted: {c_np}"
+                )
+        finally:
+            mod.np = orig_np
 
     def test_cli_passes_clean_elf_and_fails_lse_elf(self):
         with tempfile.TemporaryDirectory() as td:

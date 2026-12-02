@@ -45,6 +45,43 @@ class TestInstallAndWrapper(unittest.TestCase):
             self.assertIn("DRY-RUN", r.stdout)
             self.assertIn(deb.name, r.stdout)
 
+    def test_install_mesa_requires_mesa_checksums_and_deb(self):
+        with tempfile.TemporaryDirectory() as td:
+            bdeb = Path(td) / "blender5-fast_5.3.0_aarch64.deb"
+            bdeb.write_bytes(b"blender-deb")
+            (Path(td) / "SHA256SUMS.txt").write_text(
+                f"{hashlib.sha256(b'blender-deb').hexdigest()}  {bdeb.name}\n"
+            )
+            # Case 1: --mesa requested when no mesa*.deb exists -> must fail clearly
+            r_missing = subprocess.run(
+                ["bash", str(INSTALL_SH), "--local-dir", td, "--mesa", "--dry-run"],
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(r_missing.returncode, 0, r_missing.stdout)
+
+            # Case 2: mesa*.deb exists without SHA256SUMS-mesa.txt -> must refuse unverified install
+            mdeb = Path(td) / "mesa_26.3.1_aarch64.deb"
+            mdeb.write_bytes(b"mesa-deb")
+            r_unverified = subprocess.run(
+                ["bash", str(INSTALL_SH), "--local-dir", td, "--mesa", "--dry-run"],
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(r_unverified.returncode, 0, r_unverified.stdout)
+
+            # Case 3: valid SHA256SUMS-mesa.txt -> passes dry-run
+            (Path(td) / "SHA256SUMS-mesa.txt").write_text(
+                f"{hashlib.sha256(b'mesa-deb').hexdigest()}  {mdeb.name}\n"
+            )
+            r_ok = subprocess.run(
+                ["bash", str(INSTALL_SH), "--local-dir", td, "--mesa", "--dry-run"],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(r_ok.returncode, 0, r_ok.stdout + r_ok.stderr)
+            self.assertIn(mdeb.name, r_ok.stdout)
+
     def test_wrapper_prefers_native_53_without_lse_and_falls_back_to_52_with_lse(self):
         with tempfile.TemporaryDirectory() as td:
             fake_52 = Path(td) / "blender-5.2"

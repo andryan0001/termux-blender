@@ -39,18 +39,21 @@ def classify_instructions(words_bytes: bytes) -> dict[str, int]:
         lse_casp = (d & 0xBFA07C00) == 0x08207C00
         rcpc_ldapr = (d & 0x3FFFFC00) == 0x38BFC000
         rdma_sz = (d >> 22) & 3
-        rdma = (((d & 0xBF20F400) == 0x2E008400) | ((d & 0xBF00D400) == 0x2F00D000)) & (
+        rdma = (((d & 0xAF20F400) == 0x2E008400) | ((d & 0xAF00D400) == 0x2F00D000)) & (
             (rdma_sz == 1) | (rdma_sz == 2)
         )
         dotprod = ((d & 0x9FE0FC00) == 0x0E809400) | ((d & 0x9FC0F400) == 0x0F80E000)
-        # ARMv8.2 FP16 scalar 2-source (fadd/fsub/fmul/fdiv h), 3-source (fmadd h),
-        # compare/csel (fcmp/fcsel h), 1-source excluding ARMv8.0 fcvt (opcode 0001xx),
-        # and FP16 vector 3-same (bits[23:21]=010, bit[10]=1).
-        fp16_2src = (d & 0xFF200C00) == 0x1EE00800
-        fp16_3src = (d & 0xFF000000) == 0x1FC00000
-        fp16_1src = ((d & 0xFFE07C00) == 0x1EE04000) & (((d >> 17) & 0xF) != 0x1)
-        fp16_vec = (d & 0x9FE00400) == 0x0E400400
-        fp16_arith = fp16_2src | fp16_3src | fp16_1src | fp16_vec
+        # ARMv8.2 FP16:
+        # - Scalar ftype=11 data-processing (0x1EE00000 / 0x9EE00000) excluding ARMv8.0 fcvt
+        # - Scalar 3-source (fmadd/fmsub h): (w & 0xFFC00000) == 0x1FC00000
+        # - Vector 3-same FP16 (bits[15:14]=00 so zero overlap with RDMA): (w & 0x9F60C400) == 0x0E400400
+        # - Vector indexed-element FP16 (size=00, opc in {1,5,9}): (w & 0x9FC03400) == 0x0F001000 & opc!=0xD
+        is_fcvt_h = ((d & 0xFFE07C00) == 0x1EE04000) & (((d >> 17) & 0xF) == 0x1)
+        fp16_scalar = ((d & 0x7FE00000) == 0x1EE00000) & (~is_fcvt_h)
+        fp16_3src = (d & 0xFFC00000) == 0x1FC00000
+        fp16_vec_3same = (d & 0x9F60C400) == 0x0E400400
+        fp16_vec_elem = ((d & 0x9FC03400) == 0x0F001000) & (((d >> 12) & 0xF) != 0xD)
+        fp16_arith = fp16_scalar | fp16_3src | fp16_vec_3same | fp16_vec_elem
         return {
             "lse_atomic": int(lse_atomic.sum()),
             "lse_cas": int(lse_cas.sum()),
@@ -78,17 +81,20 @@ def classify_instructions(words_bytes: bytes) -> dict[str, int]:
         elif (w & 0x3FFFFC00) == 0x38BFC000:
             counts["rcpc_ldapr"] += 1
         elif (
-            ((w & 0xBF20F400) == 0x2E008400 or (w & 0xBF00D400) == 0x2F00D000)
+            ((w & 0xAF20F400) == 0x2E008400 or (w & 0xAF00D400) == 0x2F00D000)
             and ((w >> 22) & 3) in (1, 2)
         ):
             counts["rdma"] += 1
         elif (w & 0x9FE0FC00) == 0x0E809400 or (w & 0x9FC0F400) == 0x0F80E000:
             counts["dotprod"] += 1
         elif (
-            (w & 0xFF200C00) == 0x1EE00800
-            or (w & 0xFF000000) == 0x1FC00000
-            or ((w & 0xFFE07C00) == 0x1EE04000 and ((w >> 17) & 0xF) != 0x1)
-            or (w & 0x9FE00400) == 0x0E400400
+            (
+                (w & 0x7FE00000) == 0x1EE00000
+                and not ((w & 0xFFE07C00) == 0x1EE04000 and ((w >> 17) & 0xF) == 0x1)
+            )
+            or (w & 0xFFC00000) == 0x1FC00000
+            or (w & 0x9F60C400) == 0x0E400400
+            or ((w & 0x9FC03400) == 0x0F001000 and ((w >> 12) & 0xF) != 0xD)
         ):
             counts["fp16_arith"] += 1
     return counts

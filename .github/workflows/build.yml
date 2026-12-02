@@ -83,11 +83,11 @@ jobs:
           sudo chown -R 1000:1000 "$(pwd)"
           ./common-files/build-termux-docker.sh login ./build-package.sh -I blender5-fast
 
-      - name: Collect .deb and verify ARMv8.0-A ISA compliance
+      - name: Collect .deb, verify ARMv8.0-A ISA, and smoke test in Termux Docker
         id: verify
         run: |
           sudo chown -R "$(id -u):$(id -u)" tur
-          mkdir -p release-out extracted
+          mkdir -p release-out
           DEB="$(find tur/output tur/tur/output -maxdepth 2 -name 'blender5-fast_*.deb' -type f 2>/dev/null | head -n 1)"
           if [ -z "$DEB" ]; then
             echo "::error::Built blender5-fast .deb not found!"
@@ -96,41 +96,45 @@ jobs:
           fi
           cp "$DEB" release-out/
           DEB_BASENAME="$(basename "$DEB")"
-          echo "deb_name=$DEB_BASENAME" >> "$GITHUB_OUTPUT"
-
-          dpkg-deb -x "release-out/$DEB_BASENAME" extracted/
           BV="${BLENDER_VERSION%.*}"
-          echo "bv=$BV" >> "$GITHUB_OUTPUT"
-          BIN="extracted/data/data/com.termux/files/usr/bin/blender-${BV}"
-          if [ ! -f "$BIN" ]; then
-            echo "::error::Expected slotted binary not found: $BIN"
-            find extracted/data/data/com.termux/files/usr/bin -maxdepth 1 -ls || true
-            exit 1
-          fi
-          ls -lh "$BIN" "release-out/$DEB_BASENAME"
-          python3 scripts/verify-armv80.py "$BIN"
-
-      - name: Smoke test blender5-fast inside Termux Docker
-        env:
-          DEB_NAME: ${{ steps.verify.outputs.deb_name }}
-          BV: ${{ steps.verify.outputs.bv }}
-        run: |
-          cp "release-out/${DEB_NAME}" "tur/${DEB_NAME}"
           MAJ="${BLENDER_VERSION%%.*}"
           MIN="${BV#*.}"
+          echo "deb_name=$DEB_BASENAME" >> "$GITHUB_OUTPUT"
+          echo "bv=$BV" >> "$GITHUB_OUTPUT"
+
+          # Stage .deb + verify-armv80.py into tur/ so verification runs with Termux python
+          # inside termux-docker (host python3 may have been purged by free-space.sh).
+          cp "release-out/${DEB_BASENAME}" "tur/${DEB_BASENAME}"
+          cp scripts/verify-armv80.py tur/verify-armv80.py
+
           cd tur
-          ./common-files/build-termux-docker.sh login bash -lc "
+          ./common-files/build-termux-docker.sh login -c "
             set -euo pipefail
-            dpkg -i /data/data/com.termux/files/home/termux-packages/${DEB_NAME} || apt-get install -f -y
-            blender-${BV} --version | tee /tmp/ver.txt
-            grep -q 'Blender ${BLENDER_VERSION}' /tmp/ver.txt
-            if grep -q 'ArchWarn' /tmp/ver.txt; then
+            REPO_IN=/data/data/com.termux/files/home/termux-packages
+            EXT=\$TMPDIR/deb-verify
+            rm -rf \"\$EXT\" && mkdir -p \"\$EXT\"
+            dpkg-deb -x \"\$REPO_IN/${DEB_BASENAME}\" \"\$EXT\"
+            ELFS=\$(find \"\$EXT/data/data/com.termux/files/usr\" -type f \\( -path '*/bin/*' -o -name '*.so' -o -name '*.so.*' \\) -exec sh -c 'for f; do head -c 4 \"\$f\" | grep -q \"^\$(printf \"\\177ELF\")\" && echo \"\$f\"; done' _ {} +)
+            if [ -z \"\$ELFS\" ]; then
+              echo 'No ELF binaries found in built .deb!' >&2
+              exit 1
+            fi
+            echo '=== Verifying ARMv8.0-A compliance on all packaged ELFs ==='
+            python3 \"\$REPO_IN/verify-armv80.py\" \$ELFS
+
+            echo '=== Installing built .deb and running headless smoke test ==='
+            apt-get install -y \"\$REPO_IN/${DEB_BASENAME}\"
+            VER_OUT=\"\$(blender-${BV} --version 2>&1)\"
+            printf '%s\n' \"\$VER_OUT\"
+            printf '%s\n' \"\$VER_OUT\" | grep -q 'Blender ${BLENDER_VERSION}'
+            if printf '%s\n' \"\$VER_OUT\" | grep -q 'ArchWarn'; then
               echo 'Unexpected USD ArchWarn in slim build!' >&2
               exit 1
             fi
             blender-${BV} -b --factory-startup --python-expr \"import bpy; v=bpy.app.version; assert v[:2]==(${MAJ},${MIN}), v; print('SMOKE_OK', bpy.app.version_string, list(bpy.context.scene.objects.keys()))\"
+            rm -rf \"\$EXT\"
           "
-          rm -f "${DEB_NAME}"
+          rm -f "${DEB_BASENAME}" verify-armv80.py
 
       - name: Generate SHA256SUMS and upload artifact
         run: |
@@ -215,18 +219,28 @@ jobs:
       - name: Verify ARMv8.0-A ISA compliance on Mesa libraries
         run: |
           sudo chown -R "$(id -u):$(id -u)" tur
-          mkdir -p mesa-out mesa-extracted
+          mkdir -p mesa-out tur/mesa-verify
           find tur/output -maxdepth 2 \( -name 'mesa_*.deb' -o -name 'mesa-vulkan-icd-swrast_*.deb' \) -type f -exec cp {} mesa-out/ \;
           ls -lh mesa-out/
-          for d in mesa-out/*.deb; do
-            dpkg-deb -x "$d" mesa-extracted/
-          done
-          LIBS=$(find mesa-extracted/data/data/com.termux/files/usr/lib \( -name 'libgallium-*.so' -o -name 'libvulkan_lvp.so' \) -type f)
-          if [ -z "$LIBS" ]; then
-            echo "::error::Expected Mesa llvmpipe/lavapipe libraries not found!"
-            exit 1
-          fi
-          python3 scripts/verify-armv80.py $LIBS
+          cp mesa-out/*.deb tur/mesa-verify/
+          cp scripts/verify-armv80.py tur/verify-armv80.py
+          (cd tur && ./common-files/build-termux-docker.sh login -c "
+            set -euo pipefail
+            REPO_IN=/data/data/com.termux/files/home/termux-packages
+            EXT=\$TMPDIR/mesa-ext
+            rm -rf \"\$EXT\" && mkdir -p \"\$EXT\"
+            for d in \"\$REPO_IN\"/mesa-verify/*.deb; do
+              dpkg-deb -x \"\$d\" \"\$EXT\"
+            done
+            LIBS=\$(find \"\$EXT/data/data/com.termux/files/usr/lib\" \\( -name 'libgallium-*.so' -o -name 'libvulkan_lvp.so' \\) -type f)
+            if [ -z \"\$LIBS\" ]; then
+              echo 'Expected Mesa llvmpipe/lavapipe libraries not found!' >&2
+              exit 1
+            fi
+            python3 \"\$REPO_IN/verify-armv80.py\" \$LIBS
+            rm -rf \"\$EXT\"
+          ")
+          rm -rf tur/mesa-verify tur/verify-armv80.py
           (cd mesa-out && sha256sum *.deb > SHA256SUMS-mesa.txt)
           cat mesa-out/SHA256SUMS-mesa.txt
 

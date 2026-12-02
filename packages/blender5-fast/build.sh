@@ -6,7 +6,7 @@ TERMUX_PKG_VERSION="5.3.0"
 TERMUX_PKG_REVISION=0
 TERMUX_PKG_SRCURL=git+https://projects.blender.org/blender/blender
 TERMUX_PKG_EXCLUDED_ARCHES="arm, i686, x86_64"
-TERMUX_PKG_DEPENDS="boost, brotli, desktop-file-utils, draco, embree, ffmpeg, freetype, glew, hicolor-icon-theme, imath, libandroid-execinfo, libandroid-posix-semaphore, libc++, libceres-solver, libepoxy, libharu, libpng, libpugixml, libraw, libsndfile, libspnav, libtbb, libtiff, libwebp, libx11, libxfixes, libxi, libxkbcommon, libyaml-cpp, oidn, openal-soft, opencolorio, openexr, openimageio, openjpeg, openpgl, opensubdiv (>= 3.8.0), potrace, ptex, python, python-numpy, python-pip, shaderc, shared-mime-info, zlib, zstd"
+TERMUX_PKG_DEPENDS="boost, brotli, desktop-file-utils, draco, embree, ffmpeg, fmt, freetype, glew, hicolor-icon-theme, imath, libandroid-execinfo, libandroid-posix-semaphore, libc++, libceres-solver, libepoxy, libgmp, libharu, libpng, libpugixml, libraw, libsndfile, libspnav, libtbb, libtiff, libwebp, libx11, libxfixes, libxi, libxkbcommon, libyaml-cpp, oidn, openal-soft, opencolorio, openexr, openimageio, openjpeg, openpgl, opensubdiv (>= 3.8.0), potrace, ptex, python, python-numpy, python-pip, shaderc, shared-mime-info, zlib, zstd"
 TERMUX_PKG_BUILD_DEPENDS="boost-headers, draco-static, eigen, git-lfs, mold, sse2neon, vulkan-headers, vulkan-loader-generic"
 TERMUX_PKG_PYTHON_COMMON_BUILD_DEPS="requests"
 TERMUX_PKG_PYTHON_RUNTIME_DEPS="cattrs, requests"
@@ -33,6 +33,7 @@ TERMUX_PKG_EXTRA_CONFIGURE_ARGS="
 -DWITH_OPENXR=OFF
 -DWITH_MOD_FLUID=OFF
 -DWITH_MOD_OCEANSIM=OFF
+-DWITH_FFTW3=OFF
 -DWITH_FREESTYLE=OFF
 -DWITH_CYCLES_OSL=OFF
 -DCMAKE_C_FLAGS_RELEASE=-O3
@@ -71,12 +72,13 @@ termux_step_get_source() {
 
 termux_step_pre_configure() {
 	# Replace Termux's default -Oz size optimization with ARMv8.0-A -O3 tuned for Cortex-A73
+	# -mno-outline-atomics prevents Clang 21 from linking runtime LSE outline-atomic stubs into .text
 	CFLAGS="${CFLAGS//-Oz/}"
 	CFLAGS="${CFLAGS//-Os/}"
 	CXXFLAGS="${CXXFLAGS//-Oz/}"
 	CXXFLAGS="${CXXFLAGS//-Os/}"
-	CFLAGS+=" -O3 -march=armv8-a -mtune=cortex-a73"
-	CXXFLAGS+=" -O3 -march=armv8-a -mtune=cortex-a73"
+	CFLAGS+=" -O3 -march=armv8-a -mtune=cortex-a73 -mno-outline-atomics"
+	CXXFLAGS+=" -O3 -march=armv8-a -mtune=cortex-a73 -mno-outline-atomics"
 
 	LDFLAGS+=" -landroid-execinfo"
 	LDFLAGS+=" -landroid-posix-semaphore"

@@ -26,8 +26,8 @@ BLOCK = """\t# BEGIN MESA_FAST_O3
 \tCFLAGS="${CFLAGS//-Os/}"
 \tCXXFLAGS="${CXXFLAGS//-Oz/}"
 \tCXXFLAGS="${CXXFLAGS//-Os/}"
-\tCFLAGS+=" -O3 -march=armv8-a -mtune=cortex-a73"
-\tCXXFLAGS+=" -O3 -march=armv8-a -mtune=cortex-a73"
+\tCFLAGS+=" -O3 -march=armv8-a -mtune=cortex-a73 -mno-outline-atomics"
+\tCXXFLAGS+=" -O3 -march=armv8-a -mtune=cortex-a73 -mno-outline-atomics"
 \tTERMUX_PKG_EXTRA_CONFIGURE_ARGS+=" -Doptimization=3"
 \t# END MESA_FAST_O3"""
 
